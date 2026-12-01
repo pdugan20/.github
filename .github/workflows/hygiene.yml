@@ -4,7 +4,7 @@
 #
 #   jobs:
 #     hygiene:
-#       uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.1.0
+#       uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.1.1
 #
 # It runs actionlint, zizmor (medium severity and above), and Gitleaks over the
 # commits a pull request or push adds. Repository-local .github/zizmor.yml and
@@ -39,7 +39,11 @@ jobs:
             local name=$1 url=$2 checksum=$3 member=${4:-$1}
             local archive="$RUNNER_TEMP/$name.tar.gz"
             local extract_dir="$RUNNER_TEMP/$name"
-            curl --fail --silent --show-error --location "$url" --output "$archive"
+            # GitHub's release downloads fail now and then with a nonstandard
+            # status (618), so retry every failure a few times.
+            curl --fail --silent --show-error --location \
+              --retry 4 --retry-delay 5 --retry-all-errors \
+              "$url" --output "$archive"
             echo "$checksum  $archive" | sha256sum --check
             mkdir -p "$extract_dir"
             tar -xzf "$archive" -C "$extract_dir" "$member"
