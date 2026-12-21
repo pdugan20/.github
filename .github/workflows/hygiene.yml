@@ -14,6 +14,13 @@ name: Workflow hygiene
 
 on:
   workflow_call:
+    inputs:
+      runner:
+        description: >-
+          Runner label. Private repositories can pass ubuntu-slim, which costs
+          less per minute.
+        type: string
+        default: ubuntu-latest
 
 permissions:
   contents: read
@@ -21,7 +28,7 @@ permissions:
 jobs:
   hygiene:
     name: Workflow hygiene
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     steps:
       - name: Check out repository
