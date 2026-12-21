@@ -1,0 +1,36 @@
+name: Schedule watch tests
+
+# Runs the schedule watch unit tests when the action changes, and on every push
+# to main and on request so the default branch always gets a full run.
+
+on:
+  pull_request:
+    paths:
+      - 'actions/schedule-watch/**'
+      - '.github/workflows/schedule-watch-test.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Schedule watch tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the unit tests
+        run: |
+          node --version
+          node --test actions/schedule-watch/watch.test.mjs

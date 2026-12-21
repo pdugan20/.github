@@ -1,0 +1,77 @@
+# Schedule watch: one issue per scheduled workflow that fails or stops running.
+#
+# Call it from a daily workflow in each repository, pinned to a commit SHA. The
+# job needs actions: read, contents: read and issues: write. See the README.
+
+name: Schedule watch
+description: Keeps one issue per scheduled workflow that fails or stops running, and closes it when the workflow recovers.
+
+inputs:
+  github-token:
+    description: Token for this repository's Actions and issues.
+    default: ${{ github.token }}
+  grace-hours:
+    description: Hours a scheduled run may be late before it counts as missing.
+    default: '3'
+  ignore:
+    description: Workflow file names to leave unwatched, separated by commas or new lines.
+    default: ''
+  assignees:
+    description: GitHub users to assign to each new issue, separated by commas.
+    default: ''
+  dry-run:
+    description: Report without opening, editing or closing issues.
+    default: 'false'
+  simulate-failure:
+    description: Fail on purpose, to test the alert on the watch itself.
+    default: 'false'
+  sentry-dsn:
+    description: DSN of the Sentry project that holds the watch's cron monitor. Empty skips the check-in.
+    default: ''
+  sentry-monitor:
+    description: Slug of the Sentry cron monitor.
+    default: github-schedule-watch
+
+runs:
+  using: composite
+  steps:
+    - name: Check scheduled workflows
+      id: watch
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        WATCH_GRACE_HOURS: ${{ inputs.grace-hours }}
+        WATCH_IGNORE: ${{ inputs.ignore }}
+        WATCH_ASSIGNEES: ${{ inputs.assignees }}
+        WATCH_DRY_RUN: ${{ inputs.dry-run }}
+        WATCH_SIMULATE_FAILURE: ${{ inputs.simulate-failure }}
+      run: node "$GITHUB_ACTION_PATH/watch.mjs"
+
+    # One check-in per run. Sentry alerts when a repository's watch reports an
+    # error or misses its daily check-in, which covers the watch failing or no
+    # longer running at all. A rejected check-in fails the run, so a wrong DSN
+    # or monitor slug shows up as a failed watch here instead of as silence.
+    - name: Check in to Sentry Crons
+      if: always() && inputs.sentry-dsn != ''
+      shell: bash
+      env:
+        SENTRY_DSN: ${{ inputs.sentry-dsn }}
+        SENTRY_MONITOR: ${{ inputs.sentry-monitor }}
+        WATCH_OUTCOME: ${{ steps.watch.outcome }}
+      run: |
+        set -euo pipefail
+        scheme=${SENTRY_DSN%%://*}
+        rest=${SENTRY_DSN#*://}
+        key=${rest%%@*}
+        host=${rest#*@}
+        host=${host%%/*}
+        project=${SENTRY_DSN##*/}
+        environment=${GITHUB_REPOSITORY/\//-}
+        status=error
+        if [[ $WATCH_OUTCOME == success ]]; then status=ok; fi
+        url="$scheme://$host/api/$project/cron/$SENTRY_MONITOR/$key/?status=$status&environment=$environment"
+        if ! curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 20 "$url" >/dev/null; then
+          echo "::error::The Sentry check-in for $environment was rejected or could not be sent."
+          exit 1
+        fi
+        echo "Checked in to Sentry as $status for $environment."
