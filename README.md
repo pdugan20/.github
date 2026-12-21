@@ -75,11 +75,16 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: pdugan20/.github/actions/schedule-watch@<sha> # v1.2.0
+      - uses: pdugan20/.github/actions/schedule-watch@28d9633619de37bbf1f9e3218b9b4e010958d57e # v1.2.0
         with:
           assignees: pdugan20
           sentry-dsn: <DSN of the github-schedule-watch Sentry project>
 ```
+
+A repository whose rules forbid a DSN in source can pass
+`${{ vars.SCHEDULE_WATCH_SENTRY_DSN || 'unset-SCHEDULE_WATCH_SENTRY_DSN' }}`
+instead. If the variable is missing, the fallback makes the check-in fail and
+the run turns red, so the check-in is never skipped without notice.
 
 Keep the 16:45 UTC schedule, which the Sentry monitor expects. Its check-in
 margin is 23 hours because scheduled runs in personal repositories start late.
