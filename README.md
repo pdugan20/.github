@@ -25,7 +25,15 @@ permissions:
 
 jobs:
   hygiene:
-    uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.1.1
+    uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.3.0
+```
+
+Private repositories pay for runner minutes, and this job usually finishes in
+seconds. They can run it on GitHub's cheaper single-CPU runner:
+
+```yaml
+    with:
+      runner: ubuntu-slim
 ```
 
 Record exceptions in the calling repository's `.github/zizmor.yml` or
