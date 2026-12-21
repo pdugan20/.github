@@ -87,6 +87,19 @@ test('reads cron entries and time zones from a workflow file', () => {
   assert.deepEqual(extractSchedules('on: push\n'), []);
 });
 
+test('reads flow-style schedules and fails on an unreadable one', () => {
+  assert.deepEqual(extractSchedules("on: {schedule: [{cron: '0 4 * * *'}], workflow_dispatch: {}}"), [{ cron: '0 4 * * *', timezone: null }]);
+  assert.deepEqual(extractSchedules("    - { cron: '0 4 * * *', timezone: 'Europe/London' }"), [{ cron: '0 4 * * *', timezone: 'Europe/London' }]);
+  assert.throws(() => extractSchedules('    - cron: ${{ vars.CRON }}x"'), /Could not read the schedule on line 1/);
+});
+
+test('a monthly schedule outside the short lookback is still checked', () => {
+  const yearly = [{ cron: '0 9 1 1 *', timezone: null }];
+  const result = check([run('schedule', '2025-01-01T09:05:00Z', 'success')], '2026-12-21T16:45:00Z', { schedules: yearly });
+  assert.equal(result.kind, 'missing');
+  assert.deepEqual(result.due, at('2026-01-01T09:00:00Z'));
+});
+
 test('a manual success after a failed scheduled run counts as recovery', () => {
   const runs = [
     run('schedule', '2026-12-21T10:04:00Z', 'failure'),
@@ -109,6 +122,8 @@ test('cancelled runs and runs from other events or branches do not decide health
   const runs = [
     run('schedule', '2026-12-28T10:04:00Z', 'failure'),
     run('schedule', '2026-12-28T10:30:00Z', 'cancelled'),
+    run('schedule', '2026-12-28T10:40:00Z', 'action_required'),
+    run('schedule', '2026-12-28T10:50:00Z', null),
     run('workflow_dispatch', '2026-12-28T11:00:00Z', 'success', { head_branch: 'feature' }),
     run('push', '2026-12-28T12:00:00Z', 'success'),
   ];
@@ -180,19 +195,33 @@ test('issue text names the workflow, schedule and run', () => {
 
 // --- main() against a fake GitHub API -------------------------------------
 
-function fakeGitHub({ runs, issues = [], file = 'on:\n  schedule:\n    - cron: "0 10 * * 1"\n' }) {
+function fakeGitHub({ runs, issues = [], file = 'on:\n  schedule:\n    - cron: "0 10 * * 1"\n', paged = false }) {
   const writes = [];
   globalThis.fetch = async (url, options = {}) => {
     const path = url.replace('https://api.github.test/repos/o/r', '');
     const method = options.method ?? 'GET';
-    const reply = (data, status = 200) => ({ ok: status < 300, status, text: async () => JSON.stringify(data) });
+    const reply = (data, status = 200, link = null) => ({
+      ok: status < 300,
+      status,
+      headers: new Map(link ? [['link', '<https://api.github.test/repos/o/r' + link + '>; rel="next"']] : []),
+      text: async () => JSON.stringify(data),
+    });
     if (method !== 'GET') {
       writes.push({ method, path, body: options.body ? JSON.parse(options.body) : null });
       return reply({ number: 99 }, method === 'POST' && path === '/labels' ? 201 : 200);
     }
     if (path === '') return reply({ default_branch: 'main' });
+    const ci = { ...workflow, id: 8, name: 'CI', path: '.github/workflows/ci.yml' };
+    if (paged && path.startsWith('/actions/workflows?')) {
+      return path.includes('page=2') ? reply({ workflows: [workflow] }) : reply({ workflows: [ci] }, 200, '/actions/workflows?per_page=100&page=2');
+    }
+    if (paged && path.startsWith('/issues?')) {
+      if (!path.includes('page=2')) return reply([{ number: 3, title: 'other', body: 'x' }], 200, '/issues?state=open&per_page=100&labels=schedule-watch&page=2');
+      const result = check(runs, new Date().toISOString());
+      return reply([{ number: 12, title: issueTitle(result), body: issueBody(result, { graceHours: 3, workflowUrl: 'https://github.com/o/r/actions/workflows/weekly-dependency-report.yml' }) }]);
+    }
     if (path.startsWith('/actions/workflows?')) {
-      return reply({ workflows: [workflow, { ...workflow, id: 8, name: 'CI', path: '.github/workflows/ci.yml' }, { ...workflow, id: 9, name: 'Pages', path: 'dynamic/pages/pages-build-deployment' }] });
+      return reply({ workflows: [workflow, ci, { ...workflow, id: 9, name: 'Pages', path: 'dynamic/pages/pages-build-deployment' }] });
     }
     if (path.startsWith('/contents/.github/workflows/weekly')) return reply({ content: Buffer.from(file).toString('base64') });
     if (path.startsWith('/contents/.github/workflows/ci.yml')) return reply({ content: Buffer.from('on: push\n').toString('base64') });
@@ -236,8 +265,29 @@ test('comments once and closes the issue when the workflow recovers', async () =
     issues: [{ number: 12, title: 'Scheduled workflow failing: Weekly Dependency Report', body: marker(workflow.path) }],
   });
   await main(env);
-  assert.deepEqual(writes.map((w) => w.method + ' ' + w.path), ['POST /issues/12/comments', 'PATCH /issues/12']);
-  assert.equal(writes[1].body.state, 'closed');
+  assert.deepEqual(writes.map((w) => w.method + ' ' + w.path), ['PATCH /issues/12', 'POST /issues/12/comments']);
+  assert.equal(writes[0].body.state, 'closed');
+});
+
+test('follows pagination for workflows and issues', async () => {
+  const runs = [run('schedule', new Date(Date.now() - 3600_000).toISOString(), 'failure')];
+  const writes = fakeGitHub({ runs, paged: true });
+  const { results } = await main(env);
+  assert.equal(results.length, 1, 'the scheduled workflow on page two is checked');
+  assert.deepEqual(writes.map((w) => w.method + ' ' + w.path), [], 'the open issue on page two is found and left alone');
+});
+
+test('does not retry a write after a server error', async () => {
+  let posts = 0;
+  fakeGitHub({ runs: [] });
+  const reads = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if ((options.method ?? 'GET') === 'GET') return reads(url, options);
+    posts += 1;
+    return { ok: false, status: 502, headers: new Map(), text: async () => '{"message":"Bad Gateway"}' };
+  };
+  await assert.rejects(main(env), /502/);
+  assert.equal(posts, 1);
 });
 
 test('a dry run writes nothing', async () => {
@@ -248,7 +298,7 @@ test('a dry run writes nothing', async () => {
 });
 
 test('fails loudly when the GitHub API fails', async () => {
-  globalThis.fetch = async () => ({ ok: false, status: 403, text: async () => JSON.stringify({ message: 'Resource not accessible by integration' }) });
+  globalThis.fetch = async () => ({ ok: false, status: 403, headers: new Map(), text: async () => JSON.stringify({ message: 'Resource not accessible by integration' }) });
   await assert.rejects(main(env), /403: Resource not accessible/);
 });
 

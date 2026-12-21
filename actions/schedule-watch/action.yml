@@ -49,7 +49,8 @@ runs:
 
     # One check-in per run. Sentry alerts when a repository's watch reports an
     # error or misses its daily check-in, which covers the watch failing or no
-    # longer running at all.
+    # longer running at all. A rejected check-in fails the run, so a wrong DSN
+    # or monitor slug shows up as a failed watch here instead of as silence.
     - name: Check in to Sentry Crons
       if: always() && inputs.sentry-dsn != ''
       shell: bash
@@ -69,8 +70,8 @@ runs:
         status=error
         if [[ $WATCH_OUTCOME == success ]]; then status=ok; fi
         url="$scheme://$host/api/$project/cron/$SENTRY_MONITOR/$key/?status=$status&environment=$environment"
-        if curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 20 "$url" >/dev/null; then
-          echo "Checked in to Sentry as $status for $environment."
-        else
-          echo "::warning::The Sentry check-in failed. Sentry reports the missed check-in instead."
+        if ! curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 20 "$url" >/dev/null; then
+          echo "::error::The Sentry check-in for $environment was rejected or could not be sent."
+          exit 1
         fi
+        echo "Checked in to Sentry as $status for $environment."

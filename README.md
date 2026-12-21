@@ -61,6 +61,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: schedule-watch
+  cancel-in-progress: false
+
 jobs:
   watch:
     name: Check scheduled workflows

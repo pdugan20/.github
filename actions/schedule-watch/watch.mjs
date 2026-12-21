@@ -12,8 +12,9 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const LOOKBACK_DAYS = 62;
+const LONG_LOOKBACK_DAYS = 400;
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
-const IGNORED_CONCLUSIONS = new Set(['cancelled', 'skipped', 'neutral', 'stale']);
+const RUNS_PER_EVENT = 20;
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -133,15 +134,23 @@ export function previousFireTimes(schedules, before, count, lookbackDays = LOOKB
   return found;
 }
 
-// Reads the cron entries of a workflow file without a YAML parser. GitHub
-// writes schedules as "- cron: '...'" list items, optionally followed by a
-// "timezone:" key in the same item.
+// Reads the cron entries of a workflow file without a YAML parser. Schedules
+// are "- cron: '...'" list items, optionally followed by a "timezone:" key in
+// the same item, or flow-style "{ cron: '...', timezone: '...' }" maps. Any
+// other line with a cron key throws, so an unreadable schedule fails the watch
+// instead of looking unscheduled.
 export function extractSchedules(text) {
   const schedules = [];
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
+    if (/^\s*#/.test(lines[i]) || !/\bcron\s*:/.test(lines[i])) continue;
+    const flow = [...lines[i].matchAll(/\{\s*cron:\s*(['"])([^'"]+)\1\s*(?:,\s*timezone:\s*(['"]?)([^'",}\s]+)\3\s*)?\}/g)];
+    if (flow.length > 0) {
+      for (const m of flow) schedules.push({ cron: m[2].trim(), timezone: m[4] ?? null });
+      continue;
+    }
     const match = lines[i].match(/^(\s*)-\s*cron:\s*(['"]?)([^'"#]+?)\2\s*(#.*)?$/);
-    if (!match) continue;
+    if (!match) throw new Error('Could not read the schedule on line ' + (i + 1) + ': ' + lines[i].trim());
     const entry = { cron: match[3].trim(), timezone: null };
     const indent = match[1].length;
     for (let j = i + 1; j < lines.length; j += 1) {
@@ -176,15 +185,19 @@ export function evaluate({ workflow, schedules, runs, now, graceMs, defaultBranc
     .filter((r) => r.event === 'schedule' || (r.event === 'workflow_dispatch' && r.head_branch === defaultBranch))
     .sort(newestFirst);
   const lastScheduled = relevant.find((r) => r.event === 'schedule') ?? null;
+  // Only a success or a failure decides health. Cancelled, skipped and other
+  // conclusions neither raise nor clear an alert.
   const latestCompleted = relevant.find(
-    (r) => r.status === 'completed' && !IGNORED_CONCLUSIONS.has(r.conclusion),
+    (r) => r.status === 'completed' && (r.conclusion === 'success' || FAILED.has(r.conclusion)),
   ) ?? null;
 
   if (latestCompleted && FAILED.has(latestCompleted.conclusion)) {
     return { ...base, kind: 'failing', run: latestCompleted, lastScheduled };
   }
 
-  const fires = previousFireTimes(schedules, new Date(now.getTime() - graceMs), 2);
+  const cutoff = new Date(now.getTime() - graceMs);
+  let fires = previousFireTimes(schedules, cutoff, 2);
+  if (fires.length < 2) fires = previousFireTimes(schedules, cutoff, 2, LONG_LOOKBACK_DAYS);
   if (fires.length === 0) return { ...base, kind: 'ok', lastScheduled, latestCompleted };
   // A schedule that fires more than once a day may drop one run without an
   // alert. GitHub drops scheduled runs now and then under load.
@@ -298,7 +311,9 @@ function client({ token, apiUrl, repository }) {
         },
         body: body ? JSON.stringify(body) : undefined,
       });
-      if (response.status >= 500 && attempt < 3) {
+      // Only reads are retried. A retried write after an ambiguous error could
+      // open a second issue.
+      if (method === 'GET' && response.status >= 500 && attempt < 3) {
         await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
         continue;
       }
@@ -309,15 +324,35 @@ function client({ token, apiUrl, repository }) {
         error.status = response.status;
         throw error;
       }
-      return data;
+      return { data, next: nextLink(response.headers?.get?.('link')) };
     }
   }
-  return { request, calls: () => calls };
+  async function call(method, path, body) {
+    return (await request(method, path, body)).data;
+  }
+  // Follows Link headers. `pick` extracts the list from each page.
+  async function all(path, pick = (data) => data) {
+    const items = [];
+    let next = path;
+    for (let page = 0; next; page += 1) {
+      if (page >= 20) throw new Error('Too many pages for ' + path);
+      const result = await request('GET', next);
+      items.push(...pick(result.data));
+      next = result.next;
+    }
+    return items;
+  }
+  return { request: call, all, calls: () => calls };
+}
+
+function nextLink(header) {
+  const match = (header ?? '').match(/<([^>]+)>;\s*rel="next"/);
+  return match ? match[1] : null;
 }
 
 async function loadResults(api, { repository, defaultBranch, now, graceMs, ignore, selfPath }) {
   const results = [];
-  const { workflows } = await api.request('GET', '/actions/workflows?per_page=100');
+  const workflows = await api.all('/actions/workflows?per_page=100', (data) => data.workflows);
   for (const workflow of workflows) {
     if (!workflow.path.startsWith('.github/workflows/')) continue;
     const fileName = workflow.path.split('/').pop();
@@ -330,9 +365,14 @@ async function loadResults(api, { repository, defaultBranch, now, graceMs, ignor
       if (error.status === 404) continue; // Deleted from the default branch.
       throw error;
     }
-    const schedules = extractSchedules(content);
+    let schedules;
+    try {
+      schedules = extractSchedules(content);
+    } catch (error) {
+      throw new Error(workflow.path + ': ' + error.message);
+    }
     if (schedules.length === 0) continue;
-    const query = (extra) => '/actions/workflows/' + workflow.id + '/runs?per_page=5&exclude_pull_requests=true&' + extra;
+    const query = (extra) => '/actions/workflows/' + workflow.id + '/runs?per_page=' + RUNS_PER_EVENT + '&exclude_pull_requests=true&' + extra;
     const scheduled = await api.request('GET', query('event=schedule'));
     const manual = await api.request('GET', query('event=workflow_dispatch&branch=' + encodeURIComponent(defaultBranch)));
     const runs = [...scheduled.workflow_runs, ...manual.workflow_runs]
@@ -390,7 +430,7 @@ export async function main(env = process.env) {
     ignore,
     selfPath,
   });
-  const openIssues = await api.request('GET', '/issues?state=open&per_page=100&labels=' + LABEL);
+  const openIssues = await api.all('/issues?state=open&per_page=100&labels=' + LABEL);
   const actions = planIssues(results, openIssues.filter((i) => !i.pull_request));
 
   const serverUrl = env.GITHUB_SERVER_URL || 'https://github.com';
@@ -421,8 +461,9 @@ export async function main(env = process.env) {
         : 'Closing: `' + action.path + '` no longer has a watched schedule on the default branch. Checked by [this run](' + runUrl + ').';
       log.push('Close #' + action.issue.number + ' (' + action.type + ')');
       if (!dryRun) {
-        await api.request('POST', '/issues/' + action.issue.number + '/comments', { body: reason });
+        // Close first: if the comment then fails, no later run repeats it.
         await api.request('PATCH', '/issues/' + action.issue.number, { state: 'closed', state_reason: 'completed' });
+        await api.request('POST', '/issues/' + action.issue.number + '/comments', { body: reason });
       }
     }
   }
