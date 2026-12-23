@@ -7,7 +7,8 @@
 #       uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.1.1
 #
 # It runs actionlint, zizmor (medium severity and above), and Gitleaks over the
-# commits a pull request or push adds. Repository-local .github/zizmor.yml and
+# commits a pull request or push adds. It also fails when a skill the repository
+# lists is missing. Repository-local .github/zizmor.yml and
 # .gitleaks.toml files are honored for documented exceptions.
 
 name: Workflow hygiene
@@ -97,3 +98,8 @@ jobs:
           fi
           echo "Scanning commits: $range"
           gitleaks git --no-banner --redact --verbose --log-opts="$range" .
+
+      # Runs even after a failure above, so one problem doesn't hide another.
+      - name: Check project skills
+        if: ${{ !cancelled() }}
+        uses: pdugan20/agent-tooling/actions/project-skills@09c4d17dbd7891d8b185cf72c78cfb3e408f3e56

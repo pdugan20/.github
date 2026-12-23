@@ -36,6 +36,11 @@ seconds. They can run it on GitHub's cheaper single-CPU runner:
       runner: ubuntu-slim
 ```
 
+It also runs the
+[project skills check](https://github.com/pdugan20/agent-tooling/tree/main/actions/project-skills).
+That fails when a skill in `skills-lock.json` or `.claude/skills` is missing, and notes
+when a repository has no skill and plugin list or uses a stack its list doesn't cover.
+
 Record exceptions in the calling repository's `.github/zizmor.yml` or
 `.gitleaks.toml` with a reason, rather than weakening this workflow.
 
