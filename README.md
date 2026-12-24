@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   hygiene:
-    uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.5.0
+    uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.6.0
 ```
 
 Private repositories pay for runner minutes, and this job usually finishes in
@@ -38,7 +38,8 @@ seconds. They can run it on GitHub's cheaper single-CPU runner:
 
 It also runs the
 [project skills check](https://github.com/pdugan20/agent-tooling/tree/main/actions/project-skills).
-That fails when a skill in `skills-lock.json` or `.claude/skills` is missing, and notes
+That fails when a skill in `skills-lock.json` or `.claude/skills` is missing, or when a pull
+request makes a Codex skill list longer than the 40,000 characters Codex allows. It notes
 when a repository has no skill and plugin list or uses a stack its list doesn't cover.
 
 Record exceptions in the calling repository's `.github/zizmor.yml` or
