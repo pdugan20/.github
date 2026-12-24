@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   hygiene:
-    uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.3.0
+    uses: pdugan20/.github/.github/workflows/hygiene.yml@<sha> # v1.5.0
 ```
 
 Private repositories pay for runner minutes, and this job usually finishes in

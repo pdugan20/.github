@@ -102,4 +102,4 @@ jobs:
       # Runs even after a failure above, so one problem doesn't hide another.
       - name: Check project skills
         if: ${{ !cancelled() }}
-        uses: pdugan20/agent-tooling/actions/project-skills@09c4d17dbd7891d8b185cf72c78cfb3e408f3e56
+        uses: pdugan20/agent-tooling/actions/project-skills@1dc1db7548525cd03ae9b14ddd9c283b5ba91a5d
