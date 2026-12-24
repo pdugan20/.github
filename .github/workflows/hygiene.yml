@@ -8,7 +8,8 @@
 #
 # It runs actionlint, zizmor (medium severity and above), and Gitleaks over the
 # commits a pull request or push adds. It also fails when a skill the repository
-# lists is missing. Repository-local .github/zizmor.yml and
+# lists is missing, or when a pull request makes a skill list that is over
+# its limit longer. Repository-local .github/zizmor.yml and
 # .gitleaks.toml files are honored for documented exceptions.
 
 name: Workflow hygiene
@@ -102,4 +103,4 @@ jobs:
       # Runs even after a failure above, so one problem doesn't hide another.
       - name: Check project skills
         if: ${{ !cancelled() }}
-        uses: pdugan20/agent-tooling/actions/project-skills@1dc1db7548525cd03ae9b14ddd9c283b5ba91a5d
+        uses: pdugan20/agent-tooling/actions/project-skills@dcd7b1d0bc34eef483d9126badba5f7d83b5a2be
